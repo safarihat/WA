@@ -1,0 +1,240 @@
+{% extends 'wade_automation/base.html' %}
+{% block title %}Create Freshwater Plan with MapLibre GL JS Map{% endblock %}
+
+{% block content %}
+<!-- MapLibre GL JS CSS -->
+<link href='https://unpkg.com/maplibre-gl@4.1.2/dist/maplibre-gl.css' rel='stylesheet' />
+
+<style>
+    #map {
+        height: 400px; /* Define a height for the map container */
+        width: 100%;
+        margin-top: 20px;
+        border-radius: 8px;
+    }
+    .form-container {
+        max-width: 800px;
+        margin: 0 auto;
+        padding: 20px;
+    }
+    .btn {
+        background-color: #0a0a23;
+        color: #fff;
+        padding: 10px 15px;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+        margin-top: 10px;
+    }
+</style>
+
+<div class="form-container">
+    <h1>Create Freshwater Plan</h1>
+    <p>Paste coordinates from Google Maps to center the map.</p>
+
+    <form method="post">
+        {% csrf_token %}
+        <div class="form-group">
+            {{ form.geolocation_paste.label_tag }}
+            {{ form.geolocation_paste }}
+        </div>
+        <button type="submit" class="btn">Submit</button>
+    </form>
+
+    <!-- Map Container -->
+    <div id="map"></div>
+</div>
+
+<!-- MapLibre GL JS -->
+<script src='https://unpkg.com/maplibre-gl@4.1.2/dist/maplibre-gl.js'></script>
+
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        const linzApiKey = '{{ LINZ_API_KEY|safe }}';
+
+        const map = new maplibregl.Map({
+            container: 'map', // container id
+            style: {
+                "version": 8,
+                "sources": {
+                    "linz-topo50": {
+                        "type": "raster",
+                        "tiles": [ `https://tiles-cdn.koordinates.com/services;key=${linzApiKey}/tiles/v4/layer=52343,style=auto/EPSG:3857/{z}/{x}/{y}.png` ],
+                        "tileSize": 256,
+                        "attribution": "© LINZ"
+                    }
+                },
+                "layers": [
+                    {
+                        "id": "linz-topo50-layer",
+                        "type": "raster",
+                        "source": "linz-topo50"
+                    }
+                ]
+            },
+            center: [174.7762, -41.2865], // Default center [lon, lat]
+            zoom: 4 // Default zoom
+        });
+
+        let marker = null;
+
+        // Get the coordinate input field from the form.
+        const coordInput = document.getElementById('id_geolocation_paste');
+
+        // Listen for changes in the input field.
+        coordInput.addEventListener('input', function () {
+            // Read the value and parse coordinates [lat, lon].
+            const coords = this.value.split(',').map(s => parseFloat(s.trim()));
+
+            if (coords.length === 2 && !isNaN(coords[0]) && !isNaN(coords[1])) {
+                const lat = coords[0];
+                const lon = coords[1];
+
+                // Set the map view to the new coordinates with a chosen zoom level.
+                const zoomLevel = 11;
+                map.flyTo({
+                    center: [lon, lat],
+                    zoom: zoomLevel
+                });
+
+                // Remove the old marker if it exists
+                if (marker) {
+                    marker.remove();
+                }
+
+                // Add a new marker at the location
+                marker = new maplibregl.Marker()
+                    .setLngLat([lon, lat])
+                    .addTo(map);
+
+                // Fetch GeoJSON data from LRIS query service
+                const queryUrl = `https://lris.scinfo.org.nz/services/query/v1/vector.json/?v=1.2&layer=48054&x=${lon}&y=${lat}&radius=10000&max_results=100&geometry=true&with_field_names=true`;
+
+                fetch(queryUrl)
+                    .then(response => response.json())
+                    .then(data => {
+                        if (map.getSource('lris-geojson')) {
+                            map.getSource('lris-geojson').setData(data);
+                        } else {
+                            map.addSource('lris-geojson', {
+                                'type': 'geojson',
+                                'data': data
+                            });
+                            map.addLayer({
+                                'id': 'lris-geojson-fill',
+                                'type': 'fill',
+                                'source': 'lris-geojson',
+                                'paint': {
+                                    'fill-color': '#ff0000',
+                                    'fill-opacity': 0.3
+                                }
+                            });
+                            map.addLayer({
+                                'id': 'lris-geojson-line',
+                                'type': 'line',
+                                'source': 'lris-geojson',
+                                'paint': {
+                                    'line-color': '#ff0000',
+                                    'line-width': 1
+                                }
+                            });
+                        }
+                    }).catch(error => console.error('Error fetching LRIS data:', error));
+            }
+        });
+
+        // --- START: Groundwater Zones Layer ---
+        // Wait for the map to be fully loaded before adding new sources and layers.
+        map.on('load', () => {
+            const groundwaterSourceId = 'groundwater-zones-source';
+            const groundwaterFillLayerId = 'groundwater-zones-fill';
+            const groundwaterLineLayerId = 'groundwater-zones-outline';
+
+            // Define the coordinates. You can make these dynamic based on user input.
+            const lat = -46.28693651;
+            const lon = 168.0201183;
+
+            // Construct the GeoJSON URL.
+            const geojsonUrl = `/doc-generator/api/groundwater-zones/?lat=${lat}&lon=${lon}`;
+
+            // Add the GeoJSON source for groundwater zones.
+            map.addSource(groundwaterSourceId, {
+                type: 'geojson',
+                data: geojsonUrl
+            });
+
+            // Add error handling for the source.
+            // This will catch issues like a 404 Not Found or invalid GeoJSON format.
+            map.getSource(groundwaterSourceId).on('error', (e) => {
+                console.error('An error occurred while loading the groundwater GeoJSON data:', e);
+            });
+
+            // Add a 'fill' layer to render the polygon interiors.
+            // This layer only renders features that are Polygons or MultiPolygons.
+            map.addLayer({
+                id: groundwaterFillLayerId,
+                type: 'fill',
+                source: groundwaterSourceId,
+                paint: {
+                    'fill-color': '#007cbf', // A distinct blue color
+                    'fill-opacity': 0.5
+                },
+                filter: ['any', ['==', '$type', 'Polygon'], ['==', '$type', 'MultiPolygon']]
+            });
+
+            // Add a 'line' layer to create a border for the polygons.
+            map.addLayer({
+                id: groundwaterLineLayerId,
+                type: 'line',
+                source: groundwaterSourceId,
+                paint: {
+                    'line-color': '#004d7a', // A darker blue for the outline
+                    'line-width': 1.5
+                },
+                filter: ['any', ['==', '$type', 'Polygon'], ['==', '$type', 'MultiPolygon']]
+            });
+
+            // --- Optional: Popup on Click ---
+
+            // When a click event occurs on a feature in the fill layer, open a popup.
+            map.on('click', groundwaterFillLayerId, (e) => {
+                if (e.features.length > 0) {
+                    const feature = e.features[0];
+                    const properties = feature.properties;
+                    let popupContent = '<div style="max-width: 250px; font-family: sans-serif;"><strong>Groundwater Zone</strong><br><hr style="margin: 2px 0;">';
+
+                    // Build a simple key-value list from the feature's properties.
+                    let hasProperties = false;
+                    for (const key in properties) {
+                        hasProperties = true;
+                        popupContent += `<strong>${key}:</strong> ${properties[key]}<br>`;
+                    }
+
+                    if (!hasProperties) {
+                        popupContent += 'No properties for this feature.';
+                    }
+
+                    popupContent += '</div>';
+
+                    // Create a popup and add it to the map.
+                    new maplibregl.Popup()
+                        .setLngLat(e.lngLat)
+                        .setHTML(popupContent)
+                        .addTo(map);
+                }
+            });
+
+            // Change the cursor to a pointer when the mouse is over the fill layer.
+            map.on('mouseenter', groundwaterFillLayerId, () => {
+                map.getCanvas().style.cursor = 'pointer';
+            });
+
+            // Change it back to a pointer when it leaves.
+            map.on('mouseleave', groundwaterFillLayerId, () => {
+                map.getCanvas().style.cursor = '';
+            });
+        });
+        // --- END: Groundwater Zones Layer ---
+    });
+</script>
+{% endblock %}

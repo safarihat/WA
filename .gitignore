@@ -1,0 +1,19 @@
+# Local environments
+/wade_env/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# IDE and OS files
+.idea/
+.vscode/
+
+# Log files
+logs/
+*.log
+
+# Other generated files
+output.log
+vector_store/
+db.sqlite3

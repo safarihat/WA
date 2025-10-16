@@ -1,0 +1,239 @@
+{% extends 'wade_automation/base.html' %}
+{% load static %}
+
+{% block title %}Freshwater Plan Preview - {{ plan.council }}{% endblock %}
+
+{% block extra_head %}
+    <!-- MapLibre GL Draw for drawing tools -->
+    <link rel='stylesheet' href='https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.4.0/mapbox-gl-draw.css' type='text/css' />
+    <!-- MapLibre GL JS for mapping -->
+    <link href='https://unpkg.com/maplibre-gl@4.1.2/dist/maplibre-gl.css' rel='stylesheet' />
+    <style>
+        .map-container {
+            height: 450px;
+            width: 100%;
+            border-radius: 8px;
+            margin-top: 1rem;
+            margin-bottom: 2rem;
+            background-color: #e9ecef;
+        }
+        .btn-save-works {
+            background-color: #0a0a23;
+            color: #fff;
+            padding: 10px 15px;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            margin-top: 10px;
+            display: block;
+        }
+    </style>
+{% endblock %}
+
+{% block content %}
+<main class="page-section">
+    <div class="container">
+        <h1 class="text-center">Freshwater Plan Preview</h1>
+        <p class="lead text-center">
+            This is a preliminary plan generated for your property in the <strong>{{ plan.council }}</strong> region.
+        </p>
+
+        <div class="plan-details">
+            <h3>Plan Details</h3>
+            <ul style="list-style-type: none; padding-left: 0;">
+                <li><strong>Council:</strong> {{ plan.council }}</li>
+                <li><strong>Coordinates:</strong> {{ plan.latitude }}, {{ plan.longitude }}</li>
+                <li><strong>Generated On:</strong> {{ plan.updated_at|date:"d M Y, H:i" }}</li>
+                {% if plan.farm_address %}<li><strong>Farm Address:</strong> {{ plan.farm_address }}</li>{% endif %}
+                {% if plan.legal_land_titles %}<li><strong>Legal Land Titles:</strong> {{ plan.legal_land_titles }}</li>{% endif %}
+                <hr style="margin: 1rem 0;">
+                {% if plan.operator_name %}<li><strong>Farm Operator:</strong> {{ plan.operator_name }}</li>{% endif %}
+                {% if plan.operator_contact_details %}<li><strong>Operator Contact:</strong> {{ plan.operator_contact_details|linebreaksbr }}</li>{% endif %}
+                {% if plan.operator_nzbn %}<li><strong>NZBN:</strong> {{ plan.operator_nzbn }}</li>{% endif %}
+                {% if plan.owner_name %}<li><strong>Land Owner:</strong> {{ plan.owner_name }}</li>{% endif %}
+                <hr style="margin: 1rem 0;">
+                {% if plan.total_farm_area_ha %}<li><strong>Total Farm Area:</strong> {{ plan.total_farm_area_ha }} ha</li>{% endif %}
+                {% if plan.leased_area_ha %}<li><strong>Leased Area:</strong> {{ plan.leased_area_ha }} ha</li>{% endif %}
+                {% if plan.land_use %}<li><strong>Primary Land Use:</strong> {{ plan.land_use }}</li>{% endif %}
+                {% if plan.resource_consents %}<li><strong>Resource Consents:</strong> {{ plan.resource_consents|linebreaksbr }}</li>{% endif %}
+                {% if plan.pdf_preview %}
+                <li style="margin-top: 15px;">
+                    <a href="{{ plan.pdf_preview.url }}" class="cta-button-secondary" download>Download PDF Preview</a>
+                </li>
+                {% endif %}
+            </ul>
+        </div>
+
+
+        <div class="plan-container">
+            {% if plan.generated_plan %}
+                <div class="plan-content">
+                    <!-- The 'safe' filter allows rendering of HTML/Markdown if the LLM produces it -->
+                    <!-- The 'linebreaks' filter converts newlines to <p> and <br> tags -->
+                    {{ plan.generated_plan|linebreaks }}
+                </div>
+            {% else %}
+                <div class="text-center" id="plan-pending-indicator">
+                    <div class="spinner-border" role="status">
+                        <span class="visually-hidden">Loading...</span>
+                    </div>
+                    <p>Your plan is currently being generated. This may take a moment.</p>
+                    <p>This page will automatically refresh when it's ready.</p>
+                </div>
+            {% endif %}
+
+            <!-- Map Section -->
+            <h2 style="margin-top: 2rem;">Map 1: Features related to inherent vulnerabilities</h2>
+            <p>This map shows public data related to your property, including topography, property boundaries, and water bodies. Review these features for accuracy.</p>
+            <div id="map-vulnerabilities" class="map-container"></div>
+
+            <h2 style="margin-top: 2rem;">Map 2: Features related to farming/growing activities</h2>
+            <p>This map shows the farm infrastructure you drew in the previous step.</p>
+            <div id="map-activities" class="map-container"></div>
+
+            <h2 style="margin-top: 2rem;">Map 3: Catchment context information</h2>
+            <p>This map provides additional context about the wider catchment, such as land cover.</p>
+            <div id="map-catchment" class="map-container"></div>
+
+            <h2 style="margin-top: 2rem;">Map 4: New physical works</h2>
+            <p>Use the drawing tools on this map to plan out any new works, such as new fences, riparian planting, or infrastructure.</p>
+            <form method="post">
+                {% csrf_token %}
+                <!-- Hidden field to store the GeoJSON from the drawing tool -->
+                <input type="hidden" name="planned_works_features" id="id_planned_works_features">
+                <div id="map-new-works" class="map-container"></div>
+                <button type="submit" class="btn-save-works">Save Planned Works</button>
+            </form>
+
+        </div>
+    </div>
+</main>
+
+<!-- MapLibre GL JS -->
+<script src='https://unpkg.com/maplibre-gl@4.1.2/dist/maplibre-gl.js'></script>
+<!-- MapLibre GL Draw -->
+<script src='https://api.mapbox.com/mapbox-gl-js/plugins/mapbox-gl-draw/v1.4.0/mapbox-gl-draw.js'></script>
+
+<script>
+document.addEventListener('DOMContentLoaded', function() {
+    // Get coordinates and API key from Django template
+    const lat = {{ plan.latitude }};
+    const lon = {{ plan.longitude }};
+    const linzApiKey = "{{ LINZ_API_KEY|safe }}";
+    const drawnFeatures = JSON.parse('{{ drawn_features_json|escapejs }}');
+    const plannedWorksFeatures = JSON.parse('{{ planned_works_features_json|escapejs }}');
+
+    if (!linzApiKey) {
+        document.getElementById('map-vulnerabilities').innerHTML = '<p class="text-center">Map cannot be displayed: API Key is not configured.</p>';
+        document.getElementById('map-activities').innerHTML = '<p class="text-center">Map cannot be displayed: API Key is not configured.</p>';
+        document.getElementById('map-catchment').innerHTML = '<p class="text-center">Map cannot be displayed: API Key is not configured.</p>';
+        document.getElementById('map-new-works').innerHTML = '<p class="text-center">Map cannot be displayed: API Key is not configured.</p>';
+        return;
+    }
+
+    // Use the reliable, hardcoded Koordinates URL for the Topo50 layer.
+    const topoTileUrl = `https://tiles-cdn.koordinates.com/services;key=${linzApiKey}/tiles/v4/layer=52343,style=auto/EPSG:3857/{z}/{x}/{y}.png`;
+
+    // --- Helper function to create a standard map ---
+    function createStandardMap(containerId, center, zoom) {
+        return new maplibregl.Map({
+            container: containerId,
+            style: {
+                "version": 8,
+                "sources": {
+                    "linz-topo50": {
+                        "type": "raster",
+                        "tiles": [ topoTileUrl ],
+                        "tileSize": 256,
+                        "attribution": "© LINZ"
+                    }
+                },
+                "layers": [{ "id": "linz-topo50-layer", "type": "raster", "source": "linz-topo50" }]
+            },
+            center: center,
+            zoom: zoom
+        });
+    }
+
+    // --- Initialize Map 1: Vulnerabilities ---
+    const map1 = createStandardMap('map-vulnerabilities', [lon, lat], 14);
+
+    // --- Initialize Map 2: Activities ---
+    const map2 = createStandardMap('map-activities', [lon, lat], 14);
+    map2.on('load', () => {
+        if (drawnFeatures) {
+            map2.addSource('drawn-data', {
+                'type': 'geojson',
+                'data': drawnFeatures
+            });
+
+            // Add a layer for the polygons (e.g., riparian areas, buildings)
+            map2.addLayer({
+                'id': 'drawn-polygons',
+                'type': 'fill',
+                'source': 'drawn-data',
+                'filter': ['==', '$type', 'Polygon'],
+                'paint': {
+                    'fill-color': '#088',
+                    'fill-opacity': 0.5
+                }
+            });
+
+            // Add a layer for the lines (e.g., fences, tracks)
+            map2.addLayer({
+                'id': 'drawn-lines',
+                'type': 'line',
+                'source': 'drawn-data',
+                'filter': ['==', '$type', 'LineString'],
+                'paint': {
+                    'line-color': '#888',
+                    'line-width': 2
+                }
+            });
+
+            // Add a layer for the points (e.g., bores, pits)
+            map2.addLayer({
+                'id': 'drawn-points',
+                'type': 'circle',
+                'source': 'drawn-data',
+                'filter': ['==', '$type', 'Point'],
+                'paint': { 'circle-radius': 6, 'circle-color': '#B42222' }
+            });
+        }
+    });
+
+    // --- Initialize Map 3: Catchment Context ---
+    const map3 = createStandardMap('map-catchment', [lon, lat], 12); // Zoom out for context
+
+    // --- Initialize Map 4: New Physical Works (with drawing) ---
+    const map4 = createStandardMap('map-new-works', [lon, lat], 14);
+    const drawControls = new MapboxDraw({
+        displayControlsDefault: false,
+        controls: {
+            point: true,
+            line_string: true,
+            polygon: true,
+            trash: true
+        }
+    });
+    map4.addControl(drawControls);
+
+    // Hidden form field for planned works
+    const plannedWorksInput = document.getElementById('id_planned_works_features');
+
+    function updatePlannedWorksData() {
+        const data = drawControls.getAll();
+        if (data.features.length > 0) {
+            plannedWorksInput.value = JSON.stringify(data);
+        } else {
+            plannedWorksInput.value = ''; // Send empty string if all cleared
+        }
+    }
+
+    map4.on('draw.create', updatePlannedWorksData);
+    map4.on('draw.delete', updatePlannedWorksData);
+    map4.on('draw.update', updatePlannedWorksData);
+
+});
+</script>
+{% endblock %}

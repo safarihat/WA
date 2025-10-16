@@ -1,0 +1,269 @@
+{% extends 'wade_automation/base.html' %}
+{% load static %}
+{% block title %}Step 1: Confirm Your Location{% endblock %}
+
+{% block extra_head %}
+<!-- MapLibre GL JS -->
+<link href='https://unpkg.com/maplibre-gl@4.1.2/dist/maplibre-gl.css' rel='stylesheet' />
+<!-- Turf.js for geospatial calculations (needed for bbox) -->
+<script src='https://unpkg.com/@turf/turf@6/turf.min.js'></script>
+{% endblock %}
+
+{% block content %}
+<style>
+    #map {
+        height: 700px; /* Increased map height for an even larger view */
+        width: 100%;
+        margin-top: 20px;
+        border-radius: 8px;
+        background-color: #e9ecef;
+        position: relative; /* Needed for the loading spinner */
+    }
+    .map-loading-spinner {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        z-index: 10;
+        display: none; /* Hidden by default */
+    }
+    .form-container {
+        max-width: 1200px; /* Further widened the container for a larger map */
+        margin: 40px auto;
+        padding: 20px;
+    }
+    .confirmation-section {
+        display: none; /* Hidden by default */
+        margin-top: 20px;
+        padding: 20px;
+        text-align: center;
+        border: 2px solid #28a745; /* Added a green border to draw attention */
+        border-radius: 8px;
+        background-color: #f0fff4; /* A very light green background */
+        transition: all 0.3s ease-in-out;
+    }
+    .btn-confirm {
+        background-color: #28a745;
+        color: white;
+        padding: 12px 24px; /* Made the button larger */
+        font-size: 1.1rem;
+        font-weight: 600;
+    }
+    .map-overlay {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        background: rgba(255, 255, 255, 0.8);
+        padding: 5px 10px;
+        border-radius: 4px;
+        font-family: sans-serif;
+    }
+    .map-overlay input {
+        margin-right: 5px;
+    }
+    .map-overlay label {
+        margin-right: 10px;
+    }
+
+</style>
+
+<div class="form-container">
+    <h1>Step 1: Confirm Your Farm's Location</h1>
+    <ul style="padding-left: 1.5rem;" class="lead text-muted">
+        <li>Paste your property's coordinates from Google Maps to center the map.</li>
+        <li>Review the aerial imagery to ensure it is the correct location.</li>
+        <li>Please wait for the map to zoom in before clicking confirm.</li>
+    </ul>
+    
+    <form method="post" id="location-form">
+        {% csrf_token %}
+        <div class="form-group">
+            {{ form.geolocation_paste.label_tag }}
+            {{ form.geolocation_paste }}
+            {% if form.geolocation_paste.errors %}
+                <div class="alert alert-danger mt-2">
+                    {% for error in form.geolocation_paste.errors %}{{ error }}{% endfor %}
+                </div>
+            {% endif %}
+        </div>
+        
+        <input type="hidden" name="latitude" id="id_latitude" value="{{ form.latitude.value|default:'' }}">
+        <input type="hidden" name="longitude" id="id_longitude" value="{{ form.longitude.value|default:'' }}">
+        <input type="hidden" name="map_snapshot" id="id_map_snapshot">
+        
+        <!-- Map Container -->
+        <div style="position: relative;">
+            <div id="map">
+                <div class="map-loading-spinner spinner-border" role="status">
+                    <span class="visually-hidden">Loading map...</span>
+                </div>
+            </div>
+            <div id="map-overlay" class="map-overlay">
+                <input id="aerial-layer" type="radio" name="rtoggle" value="aerial" checked="checked"><label for="aerial-layer">Aerial</label>
+                <input id="topo-layer" type="radio" name="rtoggle" value="topo"><label for="topo-layer">Topo</label>
+                <hr style="margin: 4px 0;">
+                <input type="checkbox" id="parcels-toggle" checked><label for="parcels-toggle">Show Borders</label>
+            </div>
+        </div>
+        
+        <div id="confirmation-section" class="confirmation-section">
+            <p class="lead">Is this the correct location for your farm?</p>
+            <button type="submit" class="btn btn-confirm">Yes, Continue to Next Step</button>
+            <a href="{% url 'doc_generator:plan_wizard_start' %}" class="btn btn-secondary">No, Re-enter Coordinates</a>
+        </div>
+
+        
+
+    </form>
+</div>
+
+<!-- MapLibre GL JS -->
+<script src='https://unpkg.com/maplibre-gl@4.1.2/dist/maplibre-gl.js'></script>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const linzBasemapsApiKey = '{{ LINZ_BASEMAPS_API_KEY|safe }}';
+
+    if (!linzBasemapsApiKey) {
+        document.getElementById('map').innerHTML = '<p class="text-center">Map cannot be displayed: API Key is not configured.</p>';
+        return;
+    }
+    
+    const aerialTileUrl = `https://basemaps.linz.govt.nz/v1/tiles/aerial/WebMercatorQuad/{z}/{x}/{y}.png?api=${linzBasemapsApiKey}`;
+    const topoTileUrl = `https://basemaps.linz.govt.nz/v1/tiles/topographic/WebMercatorQuad/{z}/{x}/{y}.png?api=${linzBasemapsApiKey}`;
+
+    const map = new maplibregl.Map({
+        container: 'map',
+        style: {
+            "version": 8,
+            "sources": {
+                "linz-aerial": { "type": "raster", "tiles": [ aerialTileUrl ], "tileSize": 256, "attribution": "© LINZ" },
+                "linz-topo": { "type": "raster", "tiles": [ topoTileUrl ], "tileSize": 256, "attribution": "© LINZ" }
+            },
+            "layers": [
+                { "id": "linz-aerial-layer", "type": "raster", "source": "linz-aerial" },
+                { "id": "linz-topo-layer", "type": "raster", "source": "linz-topo", "layout": { "visibility": "none" } },
+            ]
+        },
+        center: [174.7762, -41.2865],
+        zoom: 4,
+        preserveDrawingBuffer: true // Crucial for canvas exporting
+    });
+
+    const spinner = document.querySelector('.map-loading-spinner');
+    map.on('dataloading', () => spinner.style.display = 'block');
+    map.on('idle', () => spinner.style.display = 'none');
+    map.on('error', event => console.error(`A map error occurred:`, event.error));
+
+    // Layer switcher logic
+    document.getElementById('map-overlay').addEventListener('change', (event) => {
+        const layerId = event.target.value;
+        if (layerId === 'aerial') {
+            map.setLayoutProperty('linz-aerial-layer', 'visibility', 'visible');
+            map.setLayoutProperty('linz-topo-layer', 'visibility', 'none');
+        } else {
+            map.setLayoutProperty('linz-aerial-layer', 'visibility', 'none');
+            map.setLayoutProperty('linz-topo-layer', 'visibility', 'visible');
+        }
+    });
+
+    // Parcel layer toggle logic
+    document.getElementById('parcels-toggle').addEventListener('change', (event) => {
+        const visibility = event.target.checked ? 'visible' : 'none';
+        if (map.getLayer('parcel-boundary-layer')) {
+            map.setLayoutProperty('parcel-boundary-layer', 'visibility', visibility);
+        }
+    });
+
+    let marker = null;
+
+    // --- Function to fetch and display parcel geometry ---
+    async function fetchAndDrawParcel(lat, lon) {
+        const parcelApiUrl = `{% url 'doc_generator:api_get_parcel_geometry' %}?lat=${lat}&lon=${lon}`;
+        try {
+            const response = await fetch(parcelApiUrl);
+            const geojsonData = await response.json();
+
+            if (map.getSource('parcel-boundary')) {
+                map.removeLayer('parcel-boundary-layer');
+                map.removeSource('parcel-boundary');
+            }
+
+            if (geojsonData && geojsonData.features && geojsonData.features.length > 0) {
+                map.addSource('parcel-boundary', { 'type': 'geojson', 'data': geojsonData });
+                map.addLayer({
+                    'id': 'parcel-boundary-layer',
+                    'type': 'line',
+                    'source': 'parcel-boundary',
+                    'paint': { 'line-color': '#FF0000', 'line-width': 2.5 }
+                });
+                const bbox = turf.bbox(geojsonData);
+                map.fitBounds(bbox, { padding: 40 });
+            } else {
+                console.warn("No parcel geometry found. Centering on coordinates instead.");
+                map.flyTo({ center: [lon, lat], zoom: 15 });
+            }
+        } catch (error) {
+            console.error("Failed to fetch parcel geometry:", error);
+        }
+    }
+
+    
+
+    const coordInput = document.getElementById('id_geolocation_paste');
+    coordInput.addEventListener('input', function () {
+        const coords = this.value.split(',').map(s => parseFloat(s.trim()));
+        if (coords.length === 2 && !isNaN(coords[0]) && !isNaN(coords[1])) {
+            const lat = coords[0];
+            const lon = coords[1];
+            if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+                if (marker) marker.remove();
+                marker = new maplibregl.Marker({color: '#FF0000'}).setLngLat([lon, lat]).addTo(map);
+
+                document.getElementById('id_latitude').value = lat;
+                document.getElementById('id_longitude').value = lon;
+                document.getElementById('confirmation-section').style.display = 'block';
+                document.getElementById('confirmation-section').scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+                fetchAndDrawParcel(lat, lon);
+                fetchWaterQualityData(lat, lon);
+            } else {
+                document.getElementById('confirmation-section').style.display = 'none';
+            }
+        } else {
+            document.getElementById('confirmation-section').style.display = 'none';
+        }
+    });
+
+    // --- Re-implemented Form Submission Logic for Snapshot ---
+    const form = document.getElementById('location-form');
+    form.addEventListener('submit', function (event) {
+        event.preventDefault();
+
+        const submitButton = form.querySelector('button[type="submit"]');
+        submitButton.disabled = true;
+        submitButton.innerHTML = '<span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span> Capturing Map...';
+
+        const performExport = () => {
+            try {
+                const snapshotDataUrl = map.getCanvas().toDataURL('image/png');
+                document.getElementById('id_map_snapshot').value = snapshotDataUrl;
+                form.submit();
+            } catch (error) {
+                console.error('Error capturing map with toDataURL:', error);
+                alert('Could not capture map snapshot. Please try again.');
+                submitButton.disabled = false;
+                submitButton.textContent = 'Yes, Continue to Next Step';
+            }
+        };
+
+        if (!map.loaded()) {
+            map.once('load', performExport);
+        } else {
+            map.once('idle', performExport);
+            map.triggerRepaint();
+        }
+    });
+});
+</script>
+{% endblock %}

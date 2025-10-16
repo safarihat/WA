@@ -1,0 +1,107 @@
+{% extends 'wade_automation/base.html' %}
+{% block title %}Create Freshwater Plan with Leaflet Map{% endblock %}
+
+{% block content %}
+<!-- Leaflet CSS -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+
+<style>
+    #map {
+        height: 400px; /* Define a height for the map container */
+        width: 100%;
+        margin-top: 20px;
+        border-radius: 8px;
+    }
+    .form-container {
+        max-width: 800px;
+        margin: 0 auto;
+        padding: 20px;
+    }
+    .btn {
+        background-color: #0a0a23;
+        color: #fff;
+        padding: 10px 15px;
+        border: none;
+        border-radius: 4px;
+        cursor: pointer;
+        margin-top: 10px;
+    }
+</style>
+
+<div class="form-container">
+    <h1>Create Freshwater Plan</h1>
+    <p>Paste coordinates from Google Maps to center the map.</p>
+
+    <form method="post">
+        {% csrf_token %}
+        <div class="form-group">
+            {{ form.geolocation_paste.label_tag }}
+            {{ form.geolocation_paste }}
+        </div>
+        <button type="submit" class="btn">Submit</button>
+    </form>
+
+    <!-- Map Container -->
+    <div id="map"></div>
+</div>
+
+<!-- Leaflet JS -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        const map = L.map('map').setView([-41.2865, 174.7762], 5);
+        let marker = null;
+        let geojsonLayer = null;
+
+        L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '© <a href="http://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+        }).addTo(map);
+
+        const coordInput = document.getElementById('id_geolocation_paste');
+
+        coordInput.addEventListener('input', function () {
+            const coords = this.value.split(',').map(s => parseFloat(s.trim()));
+
+            if (coords.length === 2 && !isNaN(coords[0]) && !isNaN(coords[1])) {
+                const lat = coords[0];
+                const lon = coords[1];
+
+                const zoomLevel = 12;
+                map.setView([lat, lon], zoomLevel);
+
+                if (marker) {
+                    map.removeLayer(marker);
+                }
+
+                marker = L.marker([lat, lon]).addTo(map)
+                    .bindPopup(`Coordinates: ${lat.toFixed(5)}, ${lon.toFixed(5)}`)
+                    .openPopup();
+
+                // Fetch GeoJSON data from LRIS query service
+                const queryUrl = `https://lris.scinfo.org.nz/services/query/v1/vector.json/?v=1.2&layer=48054&x=${lon}&y=${lat}&radius=10000&max_results=100&geometry=true&with_field_names=true`;
+
+                fetch(queryUrl)
+                    .then(response => response.json())
+                    .then(data => {
+                        if (geojsonLayer) {
+                            map.removeLayer(geojsonLayer);
+                        }
+                        geojsonLayer = L.geoJSON(data, {
+                            style: function (feature) {
+                                return {
+                                    color: "#ff0000",
+                                    weight: 1,
+                                    opacity: 1,
+                                    fillColor: "#ff0000",
+                                    fillOpacity: 0.3
+                                };
+                            }
+                        }).addTo(map);
+                    }).catch(error => console.error('Error fetching LRIS data:', error));
+            }
+        });
+    });
+</script>
+{% endblock %}

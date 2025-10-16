@@ -1,0 +1,28 @@
+{% extends 'wade_automation/base.html' %}
+{% load crispy_forms_tags %}
+
+{% block title %}Step 2: Administrative Details{% endblock %}
+
+{% block content %}
+<main class="page-section">
+    <div class="container">
+        <div class="row justify-content-center">
+            <div class="col-lg-8">
+                <h1 class="text-center">Step 2: Administrative Details</h1>
+                <p class="lead text-center">
+                    Please review and complete the administrative details for your farm plan.
+                    Some fields may have been pre-populated for your convenience.
+                </p>
+
+                {# Let crispy-forms render the entire form, including the <form> tag and CSRF token. #}
+                {# The buttons are now part of the form's layout, ensuring they work correctly. #}
+                {% crispy form %}
+            </div>
+        </div>
+    </div>
+</main>
+{% endblock %}
+
+{% block extra_js %}
+{{ form.media }}
+{% endblock %}
